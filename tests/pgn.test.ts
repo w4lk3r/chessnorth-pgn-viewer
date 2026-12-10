@@ -102,6 +102,15 @@ test('semicolon comments survive parse, Clean PGN export, and re-parse while res
   const mainline = exportCleanPgn(parsed.games[0].game, { mainlineOnly: true });
   assert.ok(!mainline.includes('book move'));
   assert.ok(!mainline.includes('brace;kept'));
+
+  // Empty semicolon comment line on its own must NOT split one game into two
+  for (const emptySemi of ['1. e4\n;\n1... e5 *', '1. e4\n  ;   \n1... e5 *']) {
+    const single = parsePgnCollection(emptySemi);
+    assert.equal(single.games.length, 1, emptySemi);
+    assert.equal(single.games[0].valid, true, emptySemi);
+    assert.equal(single.games[0].mainlinePlies, 2, emptySemi);
+    assert.ok(exportCleanPgn(single.games[0].game).includes('1. e4 e5 *'), emptySemi);
+  }
 });
 
 test('malformed move tokens are detected at original move number rather than silently skipped', () => {
@@ -117,6 +126,24 @@ test('malformed move tokens are detected at original move number rather than sil
   const adjacentComment = parsePgnCollection('1. e4{note}e5 2. Nf3 Nc6 *');
   assert.equal(adjacentComment.games[0].valid, true);
   assert.equal(adjacentComment.games[0].mainlinePlies, 4);
+
+  // Adjacent NAGs and result markers must NOT trigger false malformed-move errors
+  for (const gluedValid of [
+    '1. e4$1 e5 *',
+    '1. e4!$1 e5 *',
+    '1. e4 e5*',
+    '1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7#1-0',
+    '1. e4 e51-0',
+  ]) {
+    const res = parsePgnCollection(gluedValid);
+    assert.equal(res.games[0].valid, true, gluedValid);
+  }
+
+  for (const gluedInvalid of ['1. e4 e5 2. Nf9$1 *', '1. e4 e5 2. Nf9*']) {
+    const res = parsePgnCollection(gluedInvalid);
+    assert.equal(res.games[0].valid, false, gluedInvalid);
+    assert.equal(res.games[0].illegalMove?.label, '2. Nf9', gluedInvalid);
+  }
 });
 
 test('encodePgnHash and decodePgnHash enforce identical UTF-8 byte limits', () => {

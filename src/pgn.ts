@@ -123,6 +123,7 @@ export function convertSemicolonComments(raw: string): string {
       }
     }
 
+    let hadSemicolon = false;
     let result = prefix;
     for (let i = 0; i < line.length; i += 1) {
       const ch = line[i];
@@ -139,6 +140,7 @@ export function convertSemicolonComments(raw: string): string {
         continue;
       }
       if (ch === ';') {
+        hadSemicolon = true;
         const rest = line
           .slice(i + 1)
           .replace(/}/g, ')')
@@ -150,6 +152,11 @@ export function convertSemicolonComments(raw: string): string {
         break;
       }
       result += ch;
+    }
+
+    // Empty semicolon comment lines (e.g. standalone `;`) must not turn into blank game separators
+    if (hadSemicolon && result.trim() === '') {
+      continue;
     }
 
     out.push(result);
@@ -301,7 +308,13 @@ function findFirstSkippedMainlineToken(
   let plyIndex = 0;
   let explicitMoveNum: string | null = null;
 
-  const parts = movetext.replace(/([()])/g, ' $1 ').split(/\s+/).filter(Boolean);
+  const parts = movetext
+    .replace(/([()])/g, ' $1 ')
+    .replace(/(\$\d{1,4})/g, ' $1 ')
+    .replace(/(\*|1\/2[-–—]1\/2)/g, ' $1 ')
+    .replace(/([a-h][1-8]|=[nbrqkNBRQK]|[O0o]|--|[+#!?])(1[-–—]0|0[-–—]1)(?=\s|$)/g, '$1 $2')
+    .split(/\s+/)
+    .filter(Boolean);
 
   for (const part of parts) {
     if (part === '(') {
