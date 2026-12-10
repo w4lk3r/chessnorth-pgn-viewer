@@ -311,3 +311,9 @@ body.is-embed .pv-footer {
   margin-top: 12px;
   padding-top: 10px;
 }
+
+.pv-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}

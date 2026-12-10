@@ -78,6 +78,171 @@ export interface ParsedCollectionResult {
   isEmpty: boolean;
 }
 
+const HEADER_TAG_PREFIX =
+  /^\s*\[([A-Za-z0-9][A-Za-z0-9_+#=:-]*)\s+"((?:[^"\\]|\\.|"(?![ \t]*(?:\]|$)))*)"[ \t]*(?:\]|$)/;
+
+const MOVE_NUMBER_TOKEN = /^(?:\d+\.+|\.{2,3})$/;
+const RESULT_TOKEN = /^(?:1[-–—]0|0[-–—]1|1\/2[-–—]1\/2|\*)$/;
+const NAG_TOKEN = /^(?:\$\d{1,4}|[?!]{1,2})$/;
+const ANCHORED_MOVE_TOKEN =
+  /^(?:(?:[NBKRQ]?[a-h]?[1-8]?[-x]?[a-h][1-8](?:=?[nbrqkNBRQK])?|[pnbrqkPNBRQK]?@[a-h][1-8]|[O0o][-–—][O0o](?:[-–—][O0o])?)[+#]?|--|Z0|0000|@@@@)$/;
+
+/**
+ * Convert standard PGN rest-of-line semicolon comments (`; ...`) outside
+ * brace comments and header lines into brace comments (`{ ... }`) so
+ * chessops preserves them through parse and makePgn round-trips.
+ */
+export function convertSemicolonComments(raw: string): string {
+  const lines = raw.split(/\r?\n/);
+  const out: string[] = [];
+  let inBraceComment = false;
+
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    let line = lines[lineIndex];
+    if (lineIndex === 0 && line.startsWith('\ufeff')) {
+      line = line.slice(1);
+    }
+
+    if (!inBraceComment && line.startsWith('%')) {
+      out.push(line);
+      continue;
+    }
+
+    // Preserve header tags verbatim (including semicolons inside quoted values)
+    let prefix = '';
+    if (!inBraceComment) {
+      let matched = true;
+      while (matched) {
+        matched = false;
+        const m = line.match(HEADER_TAG_PREFIX);
+        if (m) {
+          prefix += m[0];
+          line = line.slice(m[0].length);
+          matched = true;
+        }
+      }
+    }
+
+    let result = prefix;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (inBraceComment) {
+        result += ch;
+        if (ch === '}') {
+          inBraceComment = false;
+        }
+        continue;
+      }
+      if (ch === '{') {
+        inBraceComment = true;
+        result += ch;
+        continue;
+      }
+      if (ch === ';') {
+        const rest = line
+          .slice(i + 1)
+          .replace(/}/g, ')')
+          .trim();
+        if (rest) {
+          const needsLeadingSpace = result.length > 0 && !/\s$/.test(result);
+          result += `${needsLeadingSpace ? ' ' : ''}{ ${rest} }`;
+        }
+        break;
+      }
+      result += ch;
+    }
+
+    out.push(result);
+  }
+
+  return out.join('\n');
+}
+
+/**
+ * Extract comment-stripped movetext chunks aligned 1-to-1 with chessops's PgnParser game boundaries.
+ */
+function extractGameMovetexts(preprocessed: string): string[] {
+  const lines = preprocessed.split('\n');
+  const games: string[] = [];
+
+  let state: 'pre' | 'headers' | 'moves' | 'comment' = 'pre';
+  let found = false;
+  let currentChunks: string[] = [];
+
+  const flushGame = () => {
+    if (found) {
+      games.push(currentChunks.join('\n'));
+    }
+    found = false;
+    state = 'pre';
+    currentChunks = [];
+  };
+
+  for (const rawLine of lines) {
+    let line = rawLine;
+    let freshLine = true;
+
+    if (state === 'moves' && line.startsWith('[')) {
+      flushGame();
+    }
+
+    for (;;) {
+      if (state === 'pre') {
+        if (/^\s*$/.test(line) || line.startsWith('%')) break;
+        found = true;
+        state = 'headers';
+      }
+
+      if (state === 'headers') {
+        if (line.startsWith('%')) break;
+        let moreHeaders = true;
+        while (moreHeaders) {
+          moreHeaders = false;
+          line = line.replace(HEADER_TAG_PREFIX, () => {
+            moreHeaders = true;
+            freshLine = false;
+            return '';
+          });
+        }
+        if (/^\s*$/.test(line)) break;
+        state = 'moves';
+      }
+
+      if (state === 'moves') {
+        if (freshLine) {
+          if (line.startsWith('%')) break;
+          if (/^\s*$/.test(line)) {
+            flushGame();
+            break;
+          }
+        }
+        const openBrace = line.indexOf('{');
+        if (openBrace === -1) {
+          currentChunks.push(line);
+          break;
+        }
+        // Insert a space when stripping `{...}` so adjacent tokens like `e4{c}e5` do not merge
+        currentChunks.push(`${line.slice(0, openBrace)} `);
+        line = line.slice(openBrace + 1);
+        freshLine = false;
+        state = 'comment';
+      }
+
+      if (state === 'comment') {
+        const closeBrace = line.indexOf('}');
+        if (closeBrace === -1) break;
+        line = line.slice(closeBrace + 1);
+        freshLine = false;
+        state = 'moves';
+        if (line.length === 0) break;
+      }
+    }
+  }
+
+  flushGame();
+  return games;
+}
+
 function inspectNodeTree(root: Node<PgnNodeData>): {
   hasVariations: boolean;
   hasComments: boolean;
@@ -111,14 +276,88 @@ function inspectNodeTree(root: Node<PgnNodeData>): {
   return { hasVariations, hasComments, hasClocks };
 }
 
-function formatMoveLabel(plyIndex: number, san: string, startTurnIsBlack: boolean, fullmoveStart: number): string {
+function formatMoveLabel(
+  plyIndex: number,
+  san: string,
+  startTurnIsBlack: boolean,
+  fullmoveStart: number,
+): string {
   const offsetPly = plyIndex + (startTurnIsBlack ? 1 : 0);
   const moveNumber = fullmoveStart + Math.floor(offsetPly / 2);
   const isBlack = offsetPly % 2 === 1;
   return isBlack ? `${moveNumber}... ${san}` : `${moveNumber}. ${san}`;
 }
 
-function validateGameMainline(game: Game<PgnNodeData>): {
+/**
+ * Scan comment-stripped movetext at mainline depth (outside variations) to catch
+ * malformed move tokens (like `2. Nf9`) that chessops's permissive lexer silently skips.
+ */
+function findFirstSkippedMainlineToken(
+  movetext: string,
+  startTurnIsBlack: boolean,
+  fullmoveStart: number,
+): IllegalMoveIssue | null {
+  let variationDepth = 0;
+  let plyIndex = 0;
+  let explicitMoveNum: string | null = null;
+
+  const parts = movetext.replace(/([()])/g, ' $1 ').split(/\s+/).filter(Boolean);
+
+  for (const part of parts) {
+    if (part === '(') {
+      variationDepth += 1;
+      continue;
+    }
+    if (part === ')') {
+      if (variationDepth > 0) variationDepth -= 1;
+      continue;
+    }
+    if (variationDepth > 0) {
+      continue;
+    }
+
+    if (MOVE_NUMBER_TOKEN.test(part)) {
+      explicitMoveNum = part;
+      continue;
+    }
+    if (RESULT_TOKEN.test(part) || NAG_TOKEN.test(part)) {
+      explicitMoveNum = null;
+      continue;
+    }
+
+    let token = part;
+    let gluedMoveNum: string | null = null;
+    const gluedPrefix = token.match(/^(\d+\.+)(.+)$/);
+    if (gluedPrefix) {
+      gluedMoveNum = gluedPrefix[1];
+      token = gluedPrefix[2];
+    }
+
+    const withoutSuffix = token.replace(/[?!]{1,2}$/, '');
+    if (ANCHORED_MOVE_TOKEN.test(withoutSuffix)) {
+      plyIndex += 1;
+      explicitMoveNum = null;
+      continue;
+    }
+
+    const numPrefix = gluedMoveNum ?? explicitMoveNum;
+    const label = numPrefix
+      ? `${numPrefix} ${token}`
+      : formatMoveLabel(plyIndex, token, startTurnIsBlack, fullmoveStart);
+    return {
+      ply: plyIndex + 1,
+      label,
+      san: token,
+    };
+  }
+
+  return null;
+}
+
+function validateGameMainline(
+  game: Game<PgnNodeData>,
+  rawMovetext: string,
+): {
   valid: boolean;
   errorMessage: string | null;
   illegalMove: IllegalMoveIssue | null;
@@ -139,19 +378,40 @@ function validateGameMainline(game: Game<PgnNodeData>): {
   const startTurnIsBlack = pos.turn === 'black';
   const fullmoveStart = pos.fullmoves;
 
+  const skippedToken = findFirstSkippedMainlineToken(
+    rawMovetext,
+    startTurnIsBlack,
+    fullmoveStart,
+  );
+
+  let illegalMove: IllegalMoveIssue | null = null;
   for (let i = 0; i < mainlineMoves.length; i += 1) {
     const san = mainlineMoves[i].san;
     const move = parseSan(pos, san);
     if (!move) {
       const label = formatMoveLabel(i, san, startTurnIsBlack, fullmoveStart);
-      return {
-        valid: false,
-        errorMessage: `Move ${label} is not legal in this position.`,
-        illegalMove: { ply: i + 1, label, san },
-        mainlinePlies: mainlineMoves.length,
-      };
+      illegalMove = { ply: i + 1, label, san };
+      break;
     }
     pos.play(move);
+  }
+
+  if (skippedToken && (!illegalMove || skippedToken.ply <= illegalMove.ply)) {
+    return {
+      valid: false,
+      errorMessage: `Move ${skippedToken.label} is not valid move notation.`,
+      illegalMove: skippedToken,
+      mainlinePlies: mainlineMoves.length,
+    };
+  }
+
+  if (illegalMove) {
+    return {
+      valid: false,
+      errorMessage: `Move ${illegalMove.label} is not legal in this position.`,
+      illegalMove,
+      mainlinePlies: mainlineMoves.length,
+    };
   }
 
   return {
@@ -168,7 +428,10 @@ export function parsePgnCollection(raw: string): ParsedCollectionResult {
     return { games: [], isEmpty: true };
   }
 
-  const parsedGames = parsePgn(trimmed);
+  const preprocessed = convertSemicolonComments(trimmed);
+  const parsedGames = parsePgn(preprocessed);
+  const rawMovetexts = extractGameMovetexts(preprocessed);
+
   const games: ParsedGameInfo[] = parsedGames.map((game, index) => {
     const white = game.headers.get('White')?.trim() || 'White';
     const black = game.headers.get('Black')?.trim() || 'Black';
@@ -179,7 +442,7 @@ export function parsePgnCollection(raw: string): ParsedCollectionResult {
 
     const treeInfo = inspectNodeTree(game.moves);
     const hasComments = treeInfo.hasComments || (game.comments?.length ?? 0) > 0;
-    const validation = validateGameMainline(game);
+    const validation = validateGameMainline(game, rawMovetexts[index] ?? '');
 
     const playersPart = `${white} vs ${black}`;
     const roundPart = round && round !== '?' ? ` · Rd ${round}` : '';
@@ -250,7 +513,9 @@ export function buildGameFilename(info: ParsedGameInfo): string {
   return `${w}-vs-${b}${datePart}.pgn`;
 }
 
-export const MAX_HASH_PGN_LENGTH = 12000;
+/** Symmetric UTF-8 byte cap enforced identically by both encodePgnHash and decodePgnHash. */
+export const MAX_HASH_PGN_BYTES = 12000;
+const MAX_HASH_BASE64_CHARS = Math.ceil(MAX_HASH_PGN_BYTES / 3) * 4;
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -275,15 +540,18 @@ function base64UrlToBytes(input: string): Uint8Array | null {
   }
 }
 
-export function encodePgnHash(pgn: string): { ok: true; hash: string } | { ok: false; reason: 'empty' | 'too-large' } {
+export function encodePgnHash(
+  pgn: string,
+): { ok: true; hash: string } | { ok: false; reason: 'empty' | 'too-large' } {
   const trimmed = pgn.trim();
   if (!trimmed) {
     return { ok: false, reason: 'empty' };
   }
-  if (trimmed.length > MAX_HASH_PGN_LENGTH) {
+  const bytes = new TextEncoder().encode(trimmed);
+  if (bytes.length > MAX_HASH_PGN_BYTES) {
     return { ok: false, reason: 'too-large' };
   }
-  const encoded = bytesToBase64Url(new TextEncoder().encode(trimmed));
+  const encoded = bytesToBase64Url(bytes);
   return { ok: true, hash: `#pgn=${encoded}` };
 }
 
@@ -292,9 +560,9 @@ export function decodePgnHash(hash: string): string | null {
   const clean = hash.startsWith('#') ? hash.slice(1) : hash;
   const params = new URLSearchParams(clean);
   const raw = params.get('pgn');
-  if (!raw || raw.length > MAX_HASH_PGN_LENGTH * 2) return null;
+  if (!raw || raw.length > MAX_HASH_BASE64_CHARS) return null;
   const bytes = base64UrlToBytes(raw);
-  if (!bytes) return null;
+  if (!bytes || bytes.length > MAX_HASH_PGN_BYTES) return null;
   try {
     const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
     return decoded || null;

@@ -93,11 +93,15 @@ app.innerHTML = `
 
     <footer class="pv-footer">
       <span>Built with open-source components from the lichess project. Not affiliated with lichess.org.</span>
-      <a class="pv-link" href="${REPO_URL}" target="_blank" rel="noopener noreferrer">Source code (GPL-3.0)</a>
+      <span class="pv-footer-links">
+        <a class="pv-link" href="/THIRD_PARTY_NOTICES.txt" target="_blank" rel="noopener noreferrer">Third-party licenses</a>
+        <a class="pv-link" href="${REPO_URL}" target="_blank" rel="noopener noreferrer">Source code (GPL-3.0)</a>
+      </span>
     </footer>
   </div>
 `;
 
+const shellEl = app.querySelector<HTMLElement>('.pv-shell')!;
 const samplesEl = document.getElementById('pv-samples')!;
 const fileInput = document.getElementById('pv-file') as HTMLInputElement;
 const clearBtn = document.getElementById('pv-clear') as HTMLButtonElement;
@@ -224,10 +228,25 @@ for (const sample of SAMPLE_PGNS) {
 textarea.value = rawPgn;
 
 let inputDebounce: number | null = null;
+
+function flushPendingInput(): void {
+  const hadPendingTimer = inputDebounce !== null;
+  if (inputDebounce !== null) {
+    window.clearTimeout(inputDebounce);
+    inputDebounce = null;
+  }
+  if (hadPendingTimer || textarea.value !== rawPgn) {
+    rawPgn = textarea.value;
+    selectedGameIndex = 0;
+    renderState();
+  }
+}
+
 textarea.addEventListener('input', () => {
-  rawPgn = textarea.value;
   if (inputDebounce !== null) window.clearTimeout(inputDebounce);
   inputDebounce = window.setTimeout(() => {
+    inputDebounce = null;
+    rawPgn = textarea.value;
     selectedGameIndex = 0;
     renderState();
   }, 180);
@@ -287,6 +306,7 @@ mainlineCheckbox.addEventListener('change', () => {
 });
 
 copyCleanBtn.addEventListener('click', async () => {
+  flushPendingInput();
   const current = getSelectedGame();
   if (!current) return;
   const out = exportCleanPgn(current.game, { mainlineOnly });
@@ -299,6 +319,7 @@ copyCleanBtn.addEventListener('click', async () => {
 });
 
 downloadBtn.addEventListener('click', () => {
+  flushPendingInput();
   const current = getSelectedGame();
   if (!current) return;
   const out = exportCleanPgn(current.game, { mainlineOnly });
@@ -315,6 +336,7 @@ downloadBtn.addEventListener('click', () => {
 });
 
 copyLinkBtn.addEventListener('click', async () => {
+  flushPendingInput();
   const current = getSelectedGame();
   if (!current) return;
   const out = exportCleanPgn(current.game, { mainlineOnly });
@@ -342,14 +364,20 @@ function reportEmbedHeight(): void {
   if (heightRaf !== null) window.cancelAnimationFrame(heightRaf);
   heightRaf = window.requestAnimationFrame(() => {
     heightRaf = null;
-    const height = Math.ceil(document.documentElement.scrollHeight);
-    window.parent.postMessage({ type: 'chessnorth-pgn-height', height }, '*');
+    // Measure the content wrapper rather than documentElement.scrollHeight so height shrinks when widened
+    const height = Math.ceil(shellEl.getBoundingClientRect().height);
+    if (height > 0) {
+      window.parent.postMessage({ type: 'chessnorth-pgn-height', height }, '*');
+    }
   });
 }
 
-if (isEmbed && typeof ResizeObserver !== 'undefined') {
-  const observer = new ResizeObserver(() => reportEmbedHeight());
-  observer.observe(document.body);
+if (isEmbed) {
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(() => reportEmbedHeight());
+    observer.observe(shellEl);
+  }
+  window.addEventListener('resize', () => reportEmbedHeight());
 }
 
 window.addEventListener('hashchange', () => {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  MAX_HASH_PGN_BYTES,
   SAMPLE_PGNS,
   buildGameFilename,
   decodePgnHash,
@@ -73,4 +74,84 @@ test('encodePgnHash and decodePgnHash round-trip UTF-8 PGN and reject oversized 
   assert.equal(encodePgnHash('   ').ok, false);
   assert.equal(encodePgnHash('a'.repeat(13000)).ok, false);
   assert.equal(decodePgnHash('#pgn=!!!not-base64!!!'), null);
+});
+
+test('semicolon comments survive parse, Clean PGN export, and re-parse while respecting headers and brace comments', () => {
+  const input = `[Event "A;B Classic"]
+[Result "*"]
+
+1. e4 e5 ;book move
+2. Nf3 {brace;kept} Nc6 *`;
+  const parsed = parsePgnCollection(input);
+  assert.equal(parsed.games.length, 1);
+  assert.equal(parsed.games[0].valid, true);
+  assert.equal(parsed.games[0].hasComments, true);
+  assert.equal(parsed.games[0].event, 'A;B Classic');
+
+  const clean = exportCleanPgn(parsed.games[0].game, { mainlineOnly: false });
+  assert.ok(clean.includes('[Event "A;B Classic"]'));
+  assert.ok(clean.includes('book move'));
+  assert.ok(clean.includes('brace;kept'));
+  assert.ok(clean.includes('Nf3'));
+
+  const reparsed = parsePgnCollection(clean);
+  assert.equal(reparsed.games[0].valid, true);
+  assert.equal(reparsed.games[0].mainlinePlies, 4);
+  assert.ok(exportCleanPgn(reparsed.games[0].game).includes('book move'));
+
+  const mainline = exportCleanPgn(parsed.games[0].game, { mainlineOnly: true });
+  assert.ok(!mainline.includes('book move'));
+  assert.ok(!mainline.includes('brace;kept'));
+});
+
+test('malformed move tokens are detected at original move number rather than silently skipped', () => {
+  const onlyBad = parsePgnCollection('1. e4 e5 2. Nf9 *');
+  assert.equal(onlyBad.games[0].valid, false);
+  assert.equal(onlyBad.games[0].illegalMove?.label, '2. Nf9');
+  assert.match(onlyBad.games[0].errorMessage ?? '', /Move 2\. Nf9 is not valid/);
+
+  const badThenLegal = parsePgnCollection('1. e4 e5 2. Nf9 Nc6 *');
+  assert.equal(badThenLegal.games[0].valid, false);
+  assert.equal(badThenLegal.games[0].illegalMove?.label, '2. Nf9');
+
+  const adjacentComment = parsePgnCollection('1. e4{note}e5 2. Nf3 Nc6 *');
+  assert.equal(adjacentComment.games[0].valid, true);
+  assert.equal(adjacentComment.games[0].mainlinePlies, 4);
+});
+
+test('encodePgnHash and decodePgnHash enforce identical UTF-8 byte limits', () => {
+  // 6,100 CJK characters exceed MAX_HASH_PGN_BYTES (~18,300 bytes) even though length < 12,000 chars
+  const cjkOverBytes = `{ ${'中'.repeat(6100)} } 1. e4 *`;
+  assert.ok(cjkOverBytes.length < MAX_HASH_PGN_BYTES);
+  const cjkEncoded = encodePgnHash(cjkOverBytes);
+  assert.equal(cjkEncoded.ok, false);
+  if (!cjkEncoded.ok) {
+    assert.equal(cjkEncoded.reason, 'too-large');
+  }
+
+  // Valid multi-byte UTF-8 under byte limit round-trips cleanly
+  const cjkOk = `[Event "复盘"]\n1. e4 e5 { 好棋 } *`;
+  const cjkOkEncoded = encodePgnHash(cjkOk);
+  assert.equal(cjkOkEncoded.ok, true);
+  if (cjkOkEncoded.ok) {
+    assert.equal(decodePgnHash(cjkOkEncoded.hash), cjkOk);
+  }
+
+  // Exact 12,000 ASCII byte PGN succeeds in both directions
+  const exactPrefix = '1. e4 { ';
+  const exactSuffix = ' } *';
+  const exact12k =
+    exactPrefix +
+    'a'.repeat(MAX_HASH_PGN_BYTES - exactPrefix.length - exactSuffix.length) +
+    exactSuffix;
+  assert.equal(new TextEncoder().encode(exact12k).length, MAX_HASH_PGN_BYTES);
+  const exactEncoded = encodePgnHash(exact12k);
+  assert.equal(exactEncoded.ok, true);
+  if (exactEncoded.ok) {
+    assert.equal(decodePgnHash(exactEncoded.hash), exact12k);
+  }
+
+  // Externally encoded 12,001 ASCII bytes must be rejected by decodePgnHash
+  const over12kB64 = Buffer.from('a'.repeat(MAX_HASH_PGN_BYTES + 1), 'utf8').toString('base64url');
+  assert.equal(decodePgnHash(`#pgn=${over12kB64}`), null);
 });
