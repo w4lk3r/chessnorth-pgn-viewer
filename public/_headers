@@ -1,0 +1,4 @@
+/*
+  Content-Security-Policy: frame-ancestors https://chessca.com https://*.chessca.com https://*.vercel.app http://localhost:* http://127.0.0.1:* http://192.168.*:*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
