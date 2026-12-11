@@ -110,6 +110,7 @@ body.is-embed .pv-header {
   border-radius: var(--radius-lg);
   padding: 16px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  min-width: 0;
 }
 
 .pv-board-card {
@@ -118,6 +119,7 @@ body.is-embed .pv-header {
 
 .pv-viewer-host {
   width: 100%;
+  min-width: 0;
 }
 
 /* Override lichess-pgn-viewer defaults to match clean light Apple-style surface */
@@ -143,6 +145,11 @@ body.is-embed .pv-header {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   box-shadow: none;
+  max-width: 100%;
+}
+
+.pv-viewer-host .lpv__side {
+  min-width: 0;
 }
 
 .pv-viewer-host cg-board {
@@ -153,7 +160,7 @@ body.is-embed .pv-header {
 /* Break lichess-pgn-viewer's 100vh sizing loop inside embeds by bounding board column explicitly */
 .pv-viewer-host .lpv.lpv--moves-auto,
 .pv-viewer-host .lpv.lpv--players.lpv--moves-auto {
-  grid-template-columns: minmax(260px, 430px) minmax(200px, 1fr);
+  grid-template-columns: minmax(220px, 390px) minmax(0, 1fr);
 }
 
 @media (max-width: 640px) {
@@ -169,7 +176,7 @@ body.is-embed .pv-workspace {
 }
 
 body.is-embed .pv-textarea {
-  min-height: 112px;
+  min-height: 96px;
 }
 
 .pv-toolbar {
