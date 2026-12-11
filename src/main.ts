@@ -365,8 +365,8 @@ function reportEmbedHeight(): void {
   heightRaf = window.requestAnimationFrame(() => {
     heightRaf = null;
     // Measure the content wrapper rather than documentElement.scrollHeight so height shrinks when widened
-    const height = Math.ceil(shellEl.getBoundingClientRect().height);
-    if (height > 0) {
+    const height = Math.ceil(shellEl.getBoundingClientRect().height) + 8;
+    if (height > 8) {
       window.parent.postMessage({ type: 'chessnorth-pgn-height', height }, '*');
     }
   });
@@ -378,6 +378,17 @@ if (isEmbed) {
     observer.observe(shellEl);
   }
   window.addEventListener('resize', () => reportEmbedHeight());
+  window.addEventListener('load', () => reportEmbedHeight());
+  window.addEventListener('message', (event) => {
+    if (
+      event.data &&
+      typeof event.data === 'object' &&
+      (event.data as { type?: unknown }).type === 'chessnorth-pgn-request-height'
+    ) {
+      reportEmbedHeight();
+    }
+  });
+  window.setTimeout(() => reportEmbedHeight(), 250);
 }
 
 window.addEventListener('hashchange', () => {
